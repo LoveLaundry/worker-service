@@ -104,7 +104,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 def startup_event():
     """Initialize database schema on startup"""
     try:
-        if DB_TYPE in (DatabaseType.POSTGRESQL, DatabaseType.SQLITE):
+        if DB_TYPE != DatabaseType.MONGODB:
             from .database import Base, engine
 
             if engine:
