@@ -1,6 +1,7 @@
 from fastapi import FastAPI, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from typing import Optional
+from contextlib import asynccontextmanager
 from datetime import datetime
 from sqlalchemy import text
 
@@ -47,7 +48,34 @@ if SENTRY_DSN:
         traces_sample_rate=0.1,
     )
 
-app = FastAPI(title="Worker Daily Task Service", version="1.0.0")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Startup: create schema/indexes (+ SQL migration); shutdown: stop the
+    sync worker and close connections."""
+    try:
+        if DB_TYPE in (DatabaseType.POSTGRESQL, DatabaseType.SQLITE):
+            from .database import Base, engine
+
+            if engine:
+                await asyncio.to_thread(Base.metadata.create_all, bind=engine)
+            await asyncio.to_thread(_migrate_schema)
+        else:
+            await asyncio.to_thread(ensure_indexes)
+    except Exception:
+        logger.exception("Failed to initialize database schema on startup")
+
+    yield
+    try:
+        await asyncio.to_thread(close_connections)
+    except Exception:
+        logger.warning("non-fatal error suppressed", exc_info=True)
+    try:
+        await asyncio.to_thread(close_all)
+    except Exception:
+        logger.warning("non-fatal error suppressed", exc_info=True)
+
+
+app = FastAPI(lifespan=lifespan, title="Worker Daily Task Service", version="1.0.0")
 
 from .security import apply_security, insecure_flags
 
@@ -59,22 +87,6 @@ apply_security(app, rate_limit=300)
 async def unhandled_exception_handler(request: Request, exc: Exception):
     logger.error("Unhandled exception", exc_info=exc)
     return JSONResponse(status_code=500, content={"detail": "Internal server error"})
-
-
-@app.on_event("startup")
-def startup_event():
-    """Initialize database schema on startup"""
-    try:
-        if DB_TYPE in (DatabaseType.POSTGRESQL, DatabaseType.SQLITE):
-            from .database import Base, engine
-
-            if engine:
-                Base.metadata.create_all(bind=engine)
-            _migrate_schema()
-        else:
-            ensure_indexes()
-    except Exception:
-        logger.exception("Failed to initialize database schema on startup")
 
 
 def _sqlite_column_exists(conn, table: str, column: str) -> bool:
@@ -148,19 +160,6 @@ def _migrate_schema():
         logger.info("Schema migration check completed")
     except Exception:
         logger.exception("Schema migration failed")
-
-
-@app.on_event("shutdown")
-def shutdown_event():
-    """Close database connections on shutdown"""
-    try:
-        close_connections()
-    except Exception:
-        logger.warning("non-fatal error suppressed", exc_info=True)
-    try:
-        close_all()
-    except Exception:
-        logger.warning("non-fatal error suppressed", exc_info=True)
 
 
 @app.get("/")
