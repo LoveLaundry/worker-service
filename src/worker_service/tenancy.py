@@ -12,9 +12,13 @@ This service talks to MongoDB through synchronous pymongo, so
 ``stamp_missing_laundry_ids`` is a plain (non-coroutine) function like every
 other repository call here.
 """
+import logging
+import os
 from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
+
+logger = logging.getLogger(__name__)
 
 LOVE_LAUNDRY_ID = "lovelaundry"
 
@@ -62,6 +66,18 @@ def resolve_laundry_id(current_user: Optional[dict]) -> str:
     raise HTTPException(status_code=403, detail="No active assignment in that laundry")
 
 
+
+def _legacy_unstamped_allowed() -> bool:
+    """Migration escape hatch for documents with no ``laundry_id``.
+
+    Defaults OFF: after ``scripts/stamp_tenancy.py --apply`` has run,
+    unstamped documents are invisible to every tenant and direct lookups
+    fail closed. Set ``ALLOW_LEGACY_UNSTAMPED=1`` only while a migration
+    is still in flight.
+    """
+    return os.getenv("ALLOW_LEGACY_UNSTAMPED", "").strip().lower() in {"1", "true", "yes"}
+
+
 def laundry_match(laundry_id: str) -> dict:
     """Mongo filter matching exactly one laundry's documents.
 
@@ -70,7 +86,7 @@ def laundry_match(laundry_id: str) -> dict:
     tenant — so for ``lovelaundry`` they match too. Any other laundry matches
     strictly its own stamped documents.
     """
-    if laundry_id == LOVE_LAUNDRY_ID:
+    if laundry_id == LOVE_LAUNDRY_ID and _legacy_unstamped_allowed():
         return {
             "$or": [
                 {"laundry_id": laundry_id},
@@ -107,7 +123,17 @@ def assert_same_laundry(doc: Optional[Dict[str, Any]], laundry_id: str, label: s
     """
     actual = None
     if isinstance(doc, dict):
-        actual = doc.get("laundry_id") or LOVE_LAUNDRY_ID
+        stamped = doc.get("laundry_id")
+        if stamped:
+            actual = stamped
+        elif _legacy_unstamped_allowed():
+            actual = LOVE_LAUNDRY_ID
+        else:
+            logger.info(
+                "denied access to unstamped %s for laundry_id=%s",
+                label,
+                laundry_id,
+            )
     if actual != laundry_id:
         raise HTTPException(status_code=404, detail=f"{label} not found")
 

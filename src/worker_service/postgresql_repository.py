@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from .repository import WorkerRepository
 from .models import Worker, DailyTaskLog
-from .tenancy import LOVE_LAUNDRY_ID
+from .tenancy import LOVE_LAUNDRY_ID, _legacy_unstamped_allowed
 
 
 def _tenant_filter(column, laundry_id: Optional[str]):
@@ -17,7 +17,7 @@ def _tenant_filter(column, laundry_id: Optional[str]):
     """
     if laundry_id is None:
         return None
-    if laundry_id == LOVE_LAUNDRY_ID:
+    if laundry_id == LOVE_LAUNDRY_ID and _legacy_unstamped_allowed():
         return or_(column == laundry_id, column.is_(None))
     return column == laundry_id
 

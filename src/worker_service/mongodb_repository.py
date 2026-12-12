@@ -7,7 +7,7 @@ from bson import ObjectId
 from .repository import WorkerRepository
 from .crypto_helper import encrypt_dict, decrypt_dict, get_search_token
 from .database.main_db import workers_collection, daily_logs_collection
-from .tenancy import LOVE_LAUNDRY_ID
+from .tenancy import laundry_match
 
 logger = logging.getLogger(__name__)
 
@@ -43,24 +43,14 @@ class MongoDBWorkerRepository(WorkerRepository):
         """Merge a business filter with the tenant scope.
 
         ``laundry_id=None`` means unscoped (system/platform callers only —
-        never a request path). Pre-tenancy documents without ``laundry_id``
-        belong to LoveLaundry, the sole historical tenant, so for
-        ``lovelaundry`` the scope also matches missing/null values; every
-        other laundry matches strictly its own stamped documents.
+        never a request path). Tenant matching goes through ``tenancy.laundry_match``: unstamped
+        documents only match while the ALLOW_LEGACY_UNSTAMPED migration flag
+        is set.
         """
         business = dict(query or {})
         if laundry_id is None:
             return business
-        if laundry_id == LOVE_LAUNDRY_ID:
-            tenant: Dict[str, Any] = {
-                "$or": [
-                    {"laundry_id": laundry_id},
-                    {"laundry_id": {"$exists": False}},
-                    {"laundry_id": None},
-                ]
-            }
-        else:
-            tenant = {"laundry_id": laundry_id}
+        tenant = laundry_match(laundry_id)
         if business:
             return {"$and": [business, tenant]}
         return tenant
