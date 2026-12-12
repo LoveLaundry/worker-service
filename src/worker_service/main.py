@@ -35,49 +35,9 @@ import sentry_sdk
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Known production frontend origins. Used as a safe default so the API is never
-# wide-open ("*") yet never fully locked down (which would break the live app if
-# the ALLOWED_ORIGINS env var is not injected by the platform).
-DEFAULT_ALLOWED_ORIGINS = [
-    "https://lovelaundry-manager.vercel.app",
-    "https://system-lovelaundry-lk.vercel.app",
-    "https://lovelaundry-shop-app.vercel.app",
-    "https://hotels-manager-amber.vercel.app",
-    "https://hotels-manager.vercel.app",
-    "https://shops-manager.vercel.app",
-    "http://localhost",
-    "http://localhost:3000",
-    "http://localhost:5173",
-    "http://localhost:5174",
-    "http://localhost:5175",
-    "http://localhost:5176",
-    "http://127.0.0.1:5173",
-    "http://localhost:8101",
-    "http://127.0.0.1:8101",
-    "http://localhost:8820",
-    "http://127.0.0.1:8820",
-
-    "https://system-lovelaundry-lk.vercel.app",
-    "http://localhost:5173",
-    "http://localhost:3000",
-    "https://lovelaundry-manager.vercel.app",
-    "https://lovelaundry-shop-app.vercel.app",
-    "https://hotels-manager-amber.vercel.app",
-    "https://hotels-manager.vercel.app",
-    "https://shops-manager.vercel.app",
-    "http://localhost",
-    "http://localhost:5174",
-    "http://localhost:5175",
-    "http://localhost:5176",
-    "http://127.0.0.1:5173",
-    "http://localhost:8101",
-    "http://127.0.0.1:8101",
-    "http://localhost:8820",
-    "http://127.0.0.1:8820",
-]
-
-# CORS configuration delegated to security module (security.py).
-# Origins are read from CORS_ORIGINS / ALLOWED_ORIGINS env with safe defaults.
+# CORS allowlist is resolved inside security.apply_security():
+# ALLOWED_ORIGINS/CORS_ORIGINS env override > prod defaults (localhost only
+# outside production). Never falls back to "*".
 
 SENTRY_DSN = os.getenv("SENTRY_DSN")
 if SENTRY_DSN:

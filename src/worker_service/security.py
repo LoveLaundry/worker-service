@@ -23,34 +23,25 @@ from starlette.middleware.base import BaseHTTPMiddleware
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
-DEFAULT_CORS_ORIGINS = [
+# Canonical production frontend origins. Localhost origins are only allowed
+# outside production (ENVIRONMENT/APP_ENV=development|dev|local|test or DEBUG).
+PRODUCTION_CORS_ORIGINS = [
     "https://lovelaundry-manager.vercel.app",
     "https://system-lovelaundry-lk.vercel.app",
     "https://lovelaundry-shop-app.vercel.app",
+    "https://shop.lovelaundry.lk",
+    "https://hotel.lovelaundry.lk",
+    "https://linen.lovelaundry.lk",
     "https://hotels-manager-amber.vercel.app",
     "https://hotels-manager.vercel.app",
     "https://shops-manager.vercel.app",
-    "http://localhost",
-    "http://localhost:3000",
-    "http://localhost:5173",
-    "http://localhost:5174",
-    "http://localhost:5175",
-    "http://localhost:5176",
-    "http://127.0.0.1:5173",
-    "http://localhost:8101",
-    "http://127.0.0.1:8101",
-    "http://localhost:8820",
-    "http://127.0.0.1:8820",
+    "https://public.lovelaundry.lk",
+]
 
-    "https://system-lovelaundry-lk.vercel.app",
-    "http://localhost:5173",
-    "http://localhost:3000",
-    "https://lovelaundry-manager.vercel.app",
-    "https://lovelaundry-shop-app.vercel.app",
-    "https://hotels-manager-amber.vercel.app",
-    "https://hotels-manager.vercel.app",
-    "https://shops-manager.vercel.app",
+LOCAL_DEV_ORIGINS = [
     "http://localhost",
+    "http://localhost:3000",
+    "http://localhost:5173",
     "http://localhost:5174",
     "http://localhost:5175",
     "http://localhost:5176",
@@ -60,6 +51,14 @@ DEFAULT_CORS_ORIGINS = [
     "http://localhost:8820",
     "http://127.0.0.1:8820",
 ]
+
+_DEV_ENVIRONMENTS = {"development", "dev", "local", "test"}
+
+
+def _is_dev_environment() -> bool:
+    env = (os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "").strip().lower()
+    debug = os.getenv("DEBUG", "").strip().lower() in {"1", "true", "yes"}
+    return env in _DEV_ENVIRONMENTS or debug
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -186,9 +185,25 @@ def _generate_req_id() -> str:
 
 
 def _cors_origins() -> list[str]:
-    raw = os.getenv("CORS_ORIGINS", "") or os.getenv("ALLOWED_ORIGINS", "")
-    configured = [o.strip() for o in raw.split(",") if o.strip() and o.strip() != "*"]
-    return list(dict.fromkeys(configured + DEFAULT_CORS_ORIGINS))
+    """CORS allowlist: ALLOWED_ORIGINS/CORS_ORIGINS env (CSV) overrides the
+    built-in production defaults entirely; "*" is never accepted. Localhost
+    dev origins are appended only outside production."""
+    raw = ",".join(
+        part
+        for part in (os.getenv("ALLOWED_ORIGINS", ""), os.getenv("CORS_ORIGINS", ""))
+        if part.strip()
+    )
+    configured = [
+        o.strip()
+        for o in raw.split(",")
+        if o.strip() and o.strip() != "*"
+    ]
+    if configured:
+        return list(dict.fromkeys(configured))
+    origins = list(PRODUCTION_CORS_ORIGINS)
+    if _is_dev_environment():
+        origins += [o for o in LOCAL_DEV_ORIGINS if o not in origins]
+    return origins
 
 
 def apply_security(app: FastAPI, rate_limit: int = 300) -> None:
