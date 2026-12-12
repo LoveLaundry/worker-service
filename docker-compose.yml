@@ -1,4 +1,19 @@
+name: worker-service
+
 services:
-  app:
+  workers-backend:
     build: .
+    image: lovelaundry-workers-backend:latest
+    container_name: workers-backend
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - "127.0.0.1:${PORT:-8004}:8000"
     restart: unless-stopped
+    networks:
+      - lovelaundry
+
+networks:
+  lovelaundry:
+    name: lovelaundry
