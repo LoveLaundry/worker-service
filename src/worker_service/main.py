@@ -2,7 +2,6 @@ from fastapi import FastAPI, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from typing import Optional
 from contextlib import asynccontextmanager
-from datetime import datetime
 from sqlalchemy import text
 
 from .app_time import utc_iso_z

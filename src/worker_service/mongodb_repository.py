@@ -288,4 +288,3 @@ class MongoDBWorkerRepository(WorkerRepository):
 
     def close(self):
         """Close the MongoDB connection"""
-        pass
