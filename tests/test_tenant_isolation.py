@@ -371,3 +371,24 @@ def test_endpoint_cross_tenant_log_is_404_while_own_works(mongo_env):
     assert r.status_code == 404
     assert client.delete(f"/daily-logs/{log_id}", headers=_headers("tenant-b")).status_code == 404
     assert client.delete(f"/daily-logs/{log_id}", headers=_headers("tenant-a")).status_code == 200
+
+
+def test_strict_mode_hides_unstamped_documents(monkeypatch):
+    """Phase 3.16: without ALLOW_LEGACY_UNSTAMPED, unstamped documents are
+    invisible to every tenant — the legacy $or fallback is gone."""
+    from worker_service.tenancy import laundry_match, assert_same_laundry, LOVE_LAUNDRY_ID
+
+    monkeypatch.delenv("ALLOW_LEGACY_UNSTAMPED", raising=False)
+    assert laundry_match(LOVE_LAUNDRY_ID) == {"laundry_id": LOVE_LAUNDRY_ID}
+    with pytest.raises(HTTPException) as exc:
+        assert_same_laundry({"_id": "x"}, LOVE_LAUNDRY_ID)
+    assert exc.value.status_code == 404
+    assert_same_laundry({"laundry_id": LOVE_LAUNDRY_ID}, LOVE_LAUNDRY_ID)
+
+
+def test_legacy_flag_restores_unstamped_fallback(monkeypatch):
+    from worker_service.tenancy import laundry_match, assert_same_laundry, LOVE_LAUNDRY_ID
+
+    monkeypatch.setenv("ALLOW_LEGACY_UNSTAMPED", "1")
+    assert "$or" in laundry_match(LOVE_LAUNDRY_ID)
+    assert_same_laundry({"_id": "x"}, LOVE_LAUNDRY_ID)

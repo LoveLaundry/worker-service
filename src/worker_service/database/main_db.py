@@ -13,12 +13,15 @@ _db = get_database(ROLE_MAIN)
 
 workers_collection: Collection = _db.get_collection("workers")
 daily_logs_collection: Collection = _db.get_collection("daily_task_logs")
+# Shared rate-limit counters (infra, not tenant data).
+rate_limit_counters_collection: Collection = _db.get_collection("rate_limit_counters")
 
 
 def ensure_indexes():
     """Create all required indexes on the MAIN database."""
     # Worker registry indexes
     workers_collection.create_index("worker_name_search")
+    rate_limit_counters_collection.create_index("expire_at", expireAfterSeconds=0)
     workers_collection.create_index("is_active")
     workers_collection.create_index("created_at")
 

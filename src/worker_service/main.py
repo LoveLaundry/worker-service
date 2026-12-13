@@ -1,7 +1,7 @@
 from fastapi import FastAPI, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from typing import Optional
-from datetime import datetime
+from contextlib import asynccontextmanager
 from sqlalchemy import text
 
 from .app_time import utc_iso_z
@@ -27,6 +27,7 @@ from .tenancy import assert_same_laundry, resolve_laundry_id
 from .database.main_db import ensure_indexes
 from .database.connection_manager import close_all
 
+import asyncio
 import logging
 import os
 import sentry_sdk
@@ -35,49 +36,9 @@ import sentry_sdk
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Known production frontend origins. Used as a safe default so the API is never
-# wide-open ("*") yet never fully locked down (which would break the live app if
-# the ALLOWED_ORIGINS env var is not injected by the platform).
-DEFAULT_ALLOWED_ORIGINS = [
-    "https://lovelaundry-manager.vercel.app",
-    "https://system-lovelaundry-lk.vercel.app",
-    "https://lovelaundry-shop-app.vercel.app",
-    "https://hotels-manager-amber.vercel.app",
-    "https://hotels-manager.vercel.app",
-    "https://shops-manager.vercel.app",
-    "http://localhost",
-    "http://localhost:3000",
-    "http://localhost:5173",
-    "http://localhost:5174",
-    "http://localhost:5175",
-    "http://localhost:5176",
-    "http://127.0.0.1:5173",
-    "http://localhost:8101",
-    "http://127.0.0.1:8101",
-    "http://localhost:8820",
-    "http://127.0.0.1:8820",
-
-    "https://system-lovelaundry-lk.vercel.app",
-    "http://localhost:5173",
-    "http://localhost:3000",
-    "https://lovelaundry-manager.vercel.app",
-    "https://lovelaundry-shop-app.vercel.app",
-    "https://hotels-manager-amber.vercel.app",
-    "https://hotels-manager.vercel.app",
-    "https://shops-manager.vercel.app",
-    "http://localhost",
-    "http://localhost:5174",
-    "http://localhost:5175",
-    "http://localhost:5176",
-    "http://127.0.0.1:5173",
-    "http://localhost:8101",
-    "http://127.0.0.1:8101",
-    "http://localhost:8820",
-    "http://127.0.0.1:8820",
-]
-
-# CORS configuration delegated to security module (security.py).
-# Origins are read from CORS_ORIGINS / ALLOWED_ORIGINS env with safe defaults.
+# CORS allowlist is resolved inside security.apply_security():
+# ALLOWED_ORIGINS/CORS_ORIGINS env override > prod defaults (localhost only
+# outside production). Never falls back to "*".
 
 SENTRY_DSN = os.getenv("SENTRY_DSN")
 if SENTRY_DSN:
@@ -86,7 +47,34 @@ if SENTRY_DSN:
         traces_sample_rate=0.1,
     )
 
-app = FastAPI(title="Worker Daily Task Service", version="1.0.0")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Startup: create schema/indexes (+ SQL migration); shutdown: stop the
+    sync worker and close connections."""
+    try:
+        if DB_TYPE in (DatabaseType.POSTGRESQL, DatabaseType.SQLITE):
+            from .database import Base, engine
+
+            if engine:
+                await asyncio.to_thread(Base.metadata.create_all, bind=engine)
+            await asyncio.to_thread(_migrate_schema)
+        else:
+            await asyncio.to_thread(ensure_indexes)
+    except Exception:
+        logger.exception("Failed to initialize database schema on startup")
+
+    yield
+    try:
+        await asyncio.to_thread(close_connections)
+    except Exception:
+        logger.warning("non-fatal error suppressed", exc_info=True)
+    try:
+        await asyncio.to_thread(close_all)
+    except Exception:
+        logger.warning("non-fatal error suppressed", exc_info=True)
+
+
+app = FastAPI(lifespan=lifespan, title="Worker Daily Task Service", version="1.0.0")
 
 from .security import apply_security, insecure_flags
 
@@ -98,22 +86,6 @@ apply_security(app, rate_limit=300)
 async def unhandled_exception_handler(request: Request, exc: Exception):
     logger.error("Unhandled exception", exc_info=exc)
     return JSONResponse(status_code=500, content={"detail": "Internal server error"})
-
-
-@app.on_event("startup")
-def startup_event():
-    """Initialize database schema on startup"""
-    try:
-        if DB_TYPE != DatabaseType.MONGODB:
-            from .database import Base, engine
-
-            if engine:
-                Base.metadata.create_all(bind=engine)
-            _migrate_schema()
-        else:
-            ensure_indexes()
-    except Exception:
-        logger.exception("Failed to initialize database schema on startup")
 
 
 def _sqlite_column_exists(conn, table: str, column: str) -> bool:
@@ -189,19 +161,6 @@ def _migrate_schema():
         logger.exception("Schema migration failed")
 
 
-@app.on_event("shutdown")
-def shutdown_event():
-    """Close database connections on shutdown"""
-    try:
-        close_connections()
-    except Exception:
-        pass
-    try:
-        close_all()
-    except Exception:
-        pass
-
-
 @app.get("/")
 def root():
     return {
@@ -211,16 +170,48 @@ def root():
     }
 
 
+def _database_reachable() -> bool:
+    """Best-effort connectivity check for the configured DB_TYPE."""
+    try:
+        if DB_TYPE == DatabaseType.MONGODB:
+            from .database.connection_manager import ROLE_MAIN, ping
+
+            return ping(ROLE_MAIN)
+        from .database import engine
+
+        if engine is None:
+            return False
+        with engine.connect() as conn:
+            conn.exec_driver_sql("SELECT 1")
+        return True
+    except Exception:
+        logger.exception("Database health check failed")
+        return False
+
+
+@app.get("/live")
+async def live():
+    """Cheap liveness probe — no I/O."""
+    return {"status": "ok"}
+
+
 @app.get("/health")
-def health():
-    return {
-        "status": "ok",
+async def health():
+    db_ok = await asyncio.to_thread(_database_reachable)
+    rate_limiting = any(
+        getattr(m.cls, "__name__", "") == "RateLimitMiddleware"
+        for m in app.user_middleware
+    )
+    payload = {
+        "status": "ok" if db_ok else "degraded",
+        "database": DB_TYPE.value,
         "security": {
             "headers": True,
-            "rate_limiting": True,
+            "rate_limiting": rate_limiting,
             "insecure_defaults": insecure_flags(),
         },
     }
+    return JSONResponse(status_code=200 if db_ok else 503, content=payload)
 
 
 @app.get("/meta")
